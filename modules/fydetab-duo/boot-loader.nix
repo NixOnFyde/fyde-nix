@@ -49,6 +49,23 @@ let
     PATH="${pkgs.coreutils}/bin:${pkgs.util-linux}/bin:${pkgs.gnused}/bin"
 
     top=$1
+
+    # `boot.loader.external` passes the system being activated. A specialisation
+    # is a sibling store path, not a subdirectory of the base system. Writing it
+    # into the shared boot script would make the specialisation the permanent
+    # boot default. If `$top` is one of the current base system's
+    # specialisations, use the base system for the kernel, initrd, and init=.
+    boot_system=$top
+    base_system=$(readlink -f /nix/var/nix/profiles/system 2>/dev/null || true)
+    if [ -n "$base_system" ] && [ -d "$base_system/specialisation" ]; then
+      for specialisation in "$base_system"/specialisation/*; do
+        if [ "$(readlink -f "$specialisation")" = "$top" ]; then
+          boot_system=$base_system
+          break
+        fi
+      done
+    fi
+
     esp=${cfg.mountPath}
     esp_num=${toString cfg.partitionNumbers.esp}
 
@@ -92,8 +109,8 @@ let
 
     echo "updating FydeTab Duo boot files in $work..."
 
-    cp "$top/kernel" "$work/vmlinuz-fydetab.tmp"
-    cp "$top/initrd" "$work/initramfs-fydetab.img.tmp"
+    cp "$boot_system/kernel" "$work/vmlinuz-fydetab.tmp"
+    cp "$boot_system/initrd" "$work/initramfs-fydetab.img.tmp"
     mkdir -p "$work/dtbs/rockchip"
     cp ${dtb} "$work/dtbs/rockchip/rk3588s-fydetab_duo.dtb.tmp"
     mv -f "$work/vmlinuz-fydetab.tmp" "$work/vmlinuz-fydetab"
@@ -101,7 +118,7 @@ let
     mv -f "$work/dtbs/rockchip/rk3588s-fydetab_duo.dtb.tmp" \
           "$work/dtbs/rockchip/rk3588s-fydetab_duo.dtb"
 
-    sed "s|@INIT@|$top|g" ${bootCmd} > "$work/boot.cmd.tmp"
+    sed "s|@INIT@|$boot_system|g" ${bootCmd} > "$work/boot.cmd.tmp"
     ${pkgs.rk-boot-script}/bin/rk-mkimage "$work/boot.cmd.tmp" "$work/boot.scr.tmp" "NixOS FydeTab Duo"
     mv -f "$work/boot.scr.tmp" "$work/boot.scr"
     mv -f "$work/boot.cmd.tmp" "$work/boot.cmd"
