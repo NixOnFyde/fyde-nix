@@ -102,7 +102,7 @@ in
             #     media.class = "Audio/Sink"
             for i in $(seq 1 15); do
               id=$(${pwcli} list-objects Node 2>/dev/null |
-                awk '
+                ${pkgs.gawk}/bin/awk '
                   /^[[:space:]]*id [0-9]+, type / { obj = $2; sub(/,/, "", obj) }
                   /node\.name = "alsa_output\.platform-es8388-sound/ {
                     print obj
