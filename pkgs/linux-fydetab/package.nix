@@ -97,6 +97,11 @@ linuxKernel.buildLinux rec {
 
   enableCommonConfig = false;
 
+  # Stick to the vendor defconfig instead of turning every unspecified
+  # default-n tristate into a module. autoModules pulled in AMD/Radeon GPU
+  # drivers that fail to build with GCC 16.
+  autoModules = false;
+
   structuredExtraConfig = with lib.kernel; {
     STATIC_USERMODEHELPER = no;
 
@@ -139,6 +144,19 @@ linuxKernel.buildLinux rec {
     SECURITY_SAFESETID = yes;
 
     BTRFS_FS = module;
+
+    # Standard features previously enabled by autoModules or Kconfig defaults
+    # that the system relies on.
+    AUTOFS_FS = module; # systemd NFS automounts
+    MMC_BLOCK = module; # eMMC root and /boot
+    KEYBOARD_ATKBD = module; # loaded unconditionally by NixOS
+    SERIAL_DEV_BUS = module; # hci_uart/serdev support
+    BT_BNEP = module; # Bluetooth PAN profile
+
+    # Podman mounts /dev/mqueue, and systemd/containers benefit from the
+    # memory cgroup controller.
+    POSIX_MQUEUE = yes;
+    MEMCG = yes;
 
     # systemd's pids controller (TasksMax=) needs CGROUP_PIDS.
     CGROUP_PIDS = yes;
