@@ -2,6 +2,7 @@
   stdenv,
   fetchurl,
   lib,
+  patchelf,
 }:
 
 let
@@ -15,6 +16,8 @@ stdenv.mkDerivation {
   dontConfigure = true;
   dontBuild = true;
 
+  nativeBuildInputs = [ patchelf ];
+
   propagatedBuildInputs = [ stdenv.cc.cc.lib ];
 
   installPhase = ''
@@ -25,6 +28,8 @@ stdenv.mkDerivation {
         sha256 = "1s1qqyx95v02ci9zn2s19r52dmb2v7wnl3xxna8n0pxqhnfc27yk";
       }
     } $out/lib/librknnrt.so
+
+    patchelf --set-rpath "${lib.makeLibraryPath [ stdenv.cc.cc.lib ]}" $out/lib/librknnrt.so
 
     install -Dm644 ${
       fetchurl {

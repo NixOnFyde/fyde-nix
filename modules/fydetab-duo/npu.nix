@@ -21,9 +21,8 @@ in
 
     environment.systemPackages = [ pkgs.librknnrt ];
 
-    environment.sessionVariables.LD_LIBRARY_PATH = [
-      "${pkgs.librknnrt}/lib"
-      "${pkgs.stdenv.cc.cc.lib}/lib"
-    ];
+    # librknnrt.so carries its own RPATH for the C++ runtime; only expose
+    # the runtime library itself so it cannot shadow newer system libstdc++.
+    environment.sessionVariables.LD_LIBRARY_PATH = [ "${pkgs.librknnrt}/lib" ];
   };
 }
