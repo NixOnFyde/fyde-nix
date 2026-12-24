@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch: # Allows triggering from the GitHub UI
+    inputs:
+      build_image:
+        description: "Build and upload the NixOS image"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref_name }}
@@ -34,8 +39,8 @@ jobs:
         with:
           name: fyde-nix
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
-          # Exclude large image artifacts from automatic push
-          pushFilter: "(-btrfs-fs\\.img$|-fydetab-duo-nixos\\.img\\.zst$)"
+          # Exclude large image artifacts and build-only closure-info from automatic push
+          pushFilter: "(-btrfs-fs\\.img$|-fydetab-duo-nixos\\.img\\.zst$|-closure-info$)"
 
       # Keep revisions is set to 1 to prevent uploading so much to Cachix
       # that we go past their 5GB free limit (definitely didn't accidentally
@@ -56,14 +61,15 @@ jobs:
 
           # Push the complete runtime closures before pinning so every path
           # protected by the pins is available from the cache. Image artifacts
-          # are not part of these closures and remain excluded from automatic
-          # pushes via pushFilter above.
+          # and closure-info are not part of these closures and remain excluded
+          # from automatic pushes via pushFilter above.
           cachix push fyde-nix "$SYSTEM" "$KERNEL"
 
           cachix pin fyde-nix system "$SYSTEM" --keep-revisions 1
           cachix pin fyde-nix kernel "$KERNEL" --keep-revisions 1
 
       - name: Build NixOS image
+        if: github.ref_type == 'tag' || inputs.build_image
         env:
           NIXPKGS_ALLOW_UNFREE: "1"
         run: |
@@ -75,6 +81,7 @@ jobs:
       # to 0:0 before mkfs.btrfs and seeds /var/run + /var/empty, but I
       # kept a lightweight verify + heal for CI where root is available.
       - name: Verify image ownership & seed dirs
+        if: github.ref_type == 'tag' || inputs.build_image
         run: |
           set -euxo pipefail
           WORK=$(mktemp -d)
@@ -126,6 +133,7 @@ jobs:
           echo "IMAGE_HEALED=$WORK/img.img.zst" >> "$GITHUB_ENV"
 
       - name: Verify image is formed correctly
+        if: github.ref_type == 'tag' || inputs.build_image
         run: |
           # -f makes zstd follow symlinks, which nix build outputs are.
           zstd -d -f -c "$IMAGE_HEALED" > /tmp/img.img
@@ -140,6 +148,7 @@ jobs:
             echo "::error::ESP missing legacy_boot attribute"; exit 1; }
 
       - name: Upload image artifact
+        if: github.ref_type == 'tag' || inputs.build_image
         uses: actions/upload-artifact@v7
         with:
           name: fydetab-duo-nixos.img.zst
