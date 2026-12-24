@@ -13,6 +13,8 @@ jobs:
   build:
     name: Build & cache
     runs-on: ubuntu-24.04-arm
+    env:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
     steps:
       - uses: actions/checkout@v7
@@ -43,6 +45,8 @@ jobs:
         env:
           NIXPKGS_ALLOW_UNFREE: "1"
         run: |
+          set -euo pipefail
+
           SYSTEM=$(nix build --impure \
             .#nixosConfigurations.example.config.system.build.toplevel \
             --no-link --print-out-paths)
@@ -50,11 +54,11 @@ jobs:
           KERNEL=$(nix build --impure .#packages.aarch64-linux.linux-fydetab \
             --no-link --print-out-paths)
 
-          # Push everything except the large image artifacts, to keep
-          # within the free cachix limit.
-          nix-store -qR "$SYSTEM" "$KERNEL" \
-            | grep -v -E '(btrfs-fs\.img$|fydetab-duo-nixos\.img\.zst$)' \
-            | cachix push fyde-nix
+          # Push the complete runtime closures before pinning so every path
+          # protected by the pins is available from the cache. Image artifacts
+          # are not part of these closures and remain excluded from automatic
+          # pushes via pushFilter above.
+          cachix push fyde-nix "$SYSTEM" "$KERNEL"
 
           cachix pin fyde-nix system "$SYSTEM" --keep-revisions 1
           cachix pin fyde-nix kernel "$KERNEL" --keep-revisions 1

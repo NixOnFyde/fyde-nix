@@ -69,7 +69,7 @@ let
 
   allKernelPatches = fydetabPatches ++ kernelPatches;
 in
-linuxKernel.buildLinux rec {
+(linuxKernel.buildLinux rec {
   inherit
     features
     randstructSeed
@@ -108,6 +108,10 @@ linuxKernel.buildLinux rec {
     SECURITY_LOADPIN = no;
 
     DPM_WATCHDOG = no;
+
+    # The vendor defconfig enables DWARF5, but nixpkgs strips debug info
+    # from vmlinux and modules anyway; skip generating it in the first place.
+    DEBUG_INFO_NONE = yes;
 
     # Keep hung-task warnings from triggering a kernel panic and data loss.
     BOOTPARAM_HUNG_TASK_PANIC = no;
@@ -193,4 +197,9 @@ linuxKernel.buildLinux rec {
     description = "Linux kernel for the FydeTab Duo (RK3588S tablet)";
     platforms = [ "aarch64-linux" ];
   };
-}
+}).overrideAttrs
+  (_: {
+    # Kernel modules are ELF relocatable objects (ET_REL), which patchelf
+    # cannot process; skip the RPATH fixup hook to avoid hundreds of warnings.
+    dontPatchELF = true;
+  })
