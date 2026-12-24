@@ -227,6 +227,7 @@ in
 
       environment.systemPackages = [
         pkgs.bibata-cursors
+        pkgs.gnome-themes-extra
         pkgs.regreet
       ];
       environment.sessionVariables = {
@@ -240,7 +241,7 @@ in
 
       # ReGreet greeter. Runs under our own labwc session so we reuse the panel
       # transform (kanshi) and touch/stylus mapping we already configure.
-      programs.regreet = {
+      services.displayManager.regreet = {
         enable = true;
         theme.name = "Adwaita-dark";
         iconTheme.name = "Papirus";
