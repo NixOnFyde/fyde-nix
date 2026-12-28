@@ -1,0 +1,42 @@
+From: fyde-nix
+Subject: [PATCH] mm/swapfile: fix swapoff mapping comparison
+
+The FydeOS swapoff fallback only compares the underlying inode mapping
+correctly when file_open_name() fails and the path-based fallback is
+used. When file_open_name() succeeds, victim->f_mapping is the block
+device mapping while the swap file path's inode mapping belongs to
+devtmpfs, so the comparison always fails and swapoff returns -EINVAL.
+
+Keep the upstream f_mapping comparison for a successfully opened victim
+and use the path inode mapping only for the fallback case.
+
+diff --git a/mm/swapfile.c b/mm/swapfile.c
+--- a/mm/swapfile.c
++++ b/mm/swapfile.c
+@@ -2781,15 +2781,18 @@
+ 	spin_lock(&swap_lock);
+ 	plist_for_each_entry(p, &swap_active_head, list) {
+ 		if (p->flags & SWP_WRITEOK) {
+-			struct dentry *dentry = p->swap_file->f_path.dentry;
+-			if (!dentry)
+-				continue; /* negative dentry */
+-			if (dentry->d_inode->i_mapping == mapping) {
+-				if (victim_path)
+-					mapping = p->swap_file->f_mapping;
+-				found = 1;
+-				break;
++			if (victim_path) {
++				struct dentry *dentry = p->swap_file->f_path.dentry;
++
++				if (!dentry || !dentry->d_inode ||
++				    dentry->d_inode->i_mapping != mapping)
++					continue; /* negative dentry */
++				mapping = p->swap_file->f_mapping;
++			} else if (p->swap_file->f_mapping != mapping) {
++				continue;
+ 			}
++			found = 1;
++			break;
+ 		}
+ 	}
+ 	if (!found) {

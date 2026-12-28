@@ -65,6 +65,10 @@ let
       name = "arm64-dts-fydetab-duo-enable-emmc-cqe";
       patch = ./0015-arm64-dts-fydetab-duo-enable-emmc-cqe.patch;
     }
+    {
+      name = "mm-swapfile-fix-swapoff-mapping-check";
+      patch = ./0016-mm-swapfile-fix-swapoff-mapping-check.patch;
+    }
   ];
 
   allKernelPatches = fydetabPatches ++ kernelPatches;
@@ -86,8 +90,8 @@ in
       fetchFromGitHub {
         owner = "NixOnFyde";
         repo = "linux-fydetabduo";
-        rev = "141bc9b36bc35738c4ea90f4c90d39d2e9cd5f0c";
-        hash = "sha256-YnQT5FLv2PbaoYdVOElnUvIlIjOeXpN/htKQ2Gmc5u8=";
+        rev = "d3afa2e0da9b98db0969234bfa5a3c6138c082b3";
+        hash = "sha256-Su6gbAW+DlupAyZWnxzu5q6quI7nyM/NP4IvsQtcNlQ=";
       }
     } $out
     chmod -R u+w $out
