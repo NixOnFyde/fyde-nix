@@ -37,5 +37,13 @@ in
         };
       };
     };
+
+    # The greeter does not need audio; avoid starting PipeWire/WirePlumber in
+    # the greeter user session while labwc and ReGreet are launching.
+    systemd.user.services.pipewire.unitConfig.ConditionUser = "!greeter";
+    systemd.user.services.wireplumber.unitConfig.ConditionUser = "!greeter";
+    systemd.user.services.pipewire-pulse.unitConfig.ConditionUser = "!greeter";
+    systemd.user.sockets.pipewire.unitConfig.ConditionUser = "!greeter";
+    systemd.user.sockets.pipewire-pulse.unitConfig.ConditionUser = "!greeter";
   };
 }

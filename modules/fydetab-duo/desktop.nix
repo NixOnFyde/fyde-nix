@@ -154,8 +154,40 @@ in
       ];
       systemd.services.greetd.wants = [ "dbus.service" ];
 
-      # PAM keyring for the greeter session so gnome-keyring unlocks on login.
+      # greetd takes several seconds to create its listener on cold boot.
+      # Warm its binary and directly linked libraries into the page cache in
+      # parallel with the rest of the graphical boot so mlockall/exec does not
+      # stall behind eMMC reads.
+      systemd.services.fydetab-greetd-prewarm = {
+        description = "Warm greetd binary and libraries into page cache";
+        wantedBy = [ "graphical.target" ];
+        before = [ "greetd.service" ];
+        after = [ "local-fs.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = pkgs.writeShellScript "fydetab-greetd-prewarm" ''
+            set -u
+            files="${pkgs.greetd}/bin/greetd"
+            files="$files $(${pkgs.glibc.bin}/bin/ldd ${pkgs.greetd}/bin/greetd 2>/dev/null \
+              | ${pkgs.gawk}/bin/awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\/nix\/store\//) print $i }' \
+              | ${pkgs.coreutils}/bin/sort -u)"
+            for f in $files; do
+              [ -f "$f" ] && ${pkgs.coreutils}/bin/cat "$f" >/dev/null || true
+            done
+          '';
+        };
+      };
+
+      # Authenticated greetd sessions keep the normal login keyring unlock.
+      # The greeter itself uses a separate PAM service so gnome-keyring is not
+      # started while labwc/ReGreet are launching.
       security.pam.services.greetd.enableGnomeKeyring = true;
+      security.pam.services.greetd-greeter = {
+        allowNullPassword = true;
+        startSession = true;
+        enableGnomeKeyring = false;
+      };
 
       # PAM for swaylock screen lock (used by swayidle).
       security.pam.services.swaylock = { };
@@ -386,39 +418,18 @@ in
 
       # labwc session for the greeter keeping our landscape/rotate + touch mapping.
       environment.etc."regreet-labwc/autostart".text = ''
-        # Ensure all udev rules (including uaccess tags for touch/stylus)
-        # have fully processed before the greeter tries to open devices.
-        ${pkgs.systemd}/bin/udevadm settle
-
-        # Actually find the himax-touchscreen event node.
-        # Linux allocates event numbers dynamically (event8, event9, event10...)
-        # depending on probe order and connected USB/dock devices.
-        touch_dev=""
-        for i in $(seq 1 100); do
-          if [ -e /dev/input/himax-touchscreen ] && [ -r /dev/input/himax-touchscreen ]; then
-            touch_dev="/dev/input/himax-touchscreen"
-            break
-          fi
-          for dev in /sys/class/input/event*; do
-            [ -e "$dev/device/name" ] || continue
-            if [ "$(cat "$dev/device/name" 2>/dev/null)" = "himax-touchscreen" ]; then
-              node="/dev/input/$(basename "$dev")"
-              if [ -r "$node" ]; then
-                touch_dev="$node"
-                break 2
-              fi
-            fi
-          done
-          sleep 0.2
-        done
+        # fydetab-input-trigger already re-triggered and settled input devices
+        # before greetd started, so don't block the greeter on another global
+        # udev settle.
 
         # Apply the same output transform the desktop shell gets (270 for
         # landscape, none for portrait) so the greeter renders upright.
         ${pkgs.kanshi}/bin/kanshi -c /etc/xdg/kanshi/greeter-config >/dev/null 2>&1 &
 
-        # Wait for kanshi to actually apply the output transform so
-        # touch/stylus mapping is correct from the start.
-        for i in $(seq 1 10); do
+        # Wait briefly for kanshi to apply the output transform so
+        # touch/stylus mapping is correct from the start. Don't hold up
+        # ReGreet for long if the compositor is slow to report it.
+        for i in $(seq 1 5); do
           ${pkgs.wlr-randr}/bin/wlr-randr 2>/dev/null | grep -q "Transform: 270" && break
           sleep 0.1
         done
@@ -444,14 +455,39 @@ in
           ${pkgsUnstable.wvkbd}/bin/wvkbd-mobintl --hidden --auto -H 500 -L 400 -l full --landscape-layers landscape &
         fi
 
-        # Manual toggle: spawn the OSK if not running, otherwise toggle
-        # visibility. The greeter has no wayle/tablet-mode monitor, so this
-        # gesture is the only way to get the OSK here. Mirrors the
-        # tablet-mode gesture (killall -USR2 toggles if running, else spawn).
-        if [ -n "$touch_dev" ]; then
-          ${pkgs.lisgd}/bin/lisgd -d "$touch_dev" -o 3 -t 150 \
-            -g "1,DU,B,*,R,${pkgs.toybox}/bin/killall -USR2 wvkbd-mobintl 2>/dev/null || ${pkgsUnstable.wvkbd}/bin/wvkbd-mobintl --hidden --auto -H 500 -L 400 -l full --landscape-layers landscape &" &
-        fi
+        # Find the himax-touchscreen event node in the background so a slow
+        # or absent device never delays ReGreet. Linux allocates event numbers
+        # dynamically (event8, event9, event10...) depending on probe order
+        # and connected USB/dock devices.
+        (
+          touch_dev=""
+          for i in $(seq 1 100); do
+            if [ -e /dev/input/himax-touchscreen ] && [ -r /dev/input/himax-touchscreen ]; then
+              touch_dev="/dev/input/himax-touchscreen"
+              break
+            fi
+            for dev in /sys/class/input/event*; do
+              [ -e "$dev/device/name" ] || continue
+              if [ "$(cat "$dev/device/name" 2>/dev/null)" = "himax-touchscreen" ]; then
+                node="/dev/input/$(basename "$dev")"
+                if [ -r "$node" ]; then
+                  touch_dev="$node"
+                  break 2
+                fi
+              fi
+            done
+            sleep 0.2
+          done
+
+          # Manual toggle: spawn the OSK if not running, otherwise toggle
+          # visibility. The greeter has no wayle/tablet-mode monitor, so this
+          # gesture is the only way to get the OSK here. Mirrors the
+          # tablet-mode gesture (killall -USR2 toggles if running, else spawn).
+          if [ -n "$touch_dev" ]; then
+            exec ${pkgs.lisgd}/bin/lisgd -d "$touch_dev" -o 3 -t 150 \
+              -g "1,DU,B,*,R,${pkgs.toybox}/bin/killall -USR2 wvkbd-mobintl 2>/dev/null || ${pkgsUnstable.wvkbd}/bin/wvkbd-mobintl --hidden --auto -H 500 -L 400 -l full --landscape-layers landscape &"
+          fi
+        ) &
 
         # Launch ReGreet (blocking). When it exits (login succeeded), tear
         # down all background jobs (kanshi, wvkbd, lisgd) and exit labwc.
