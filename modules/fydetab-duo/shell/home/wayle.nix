@@ -279,7 +279,7 @@ in
             {
               id = "auto-rotate";
               mode = "poll";
-              interval-ms = 1000;
+              interval-ms = 5000;
               command = autoRotate.statusCommand;
               left-click = autoRotate.toggleCommand;
               on-action = autoRotate.statusCommand;
