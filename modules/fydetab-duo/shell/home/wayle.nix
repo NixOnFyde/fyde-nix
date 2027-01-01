@@ -8,6 +8,20 @@ let
   wallpaper = "/run/current-system/sw/share/backgrounds/fydetab-duo/wallpaper.jpg";
   weather = config.fydetabShell.wayle.weather;
   autoRotate = config.fydetabShell.wayle.autoRotate;
+  autoRotateStatus =
+    if autoRotate.watchCommand == null then
+      {
+        mode = "poll";
+        interval-ms = 5000;
+        command = autoRotate.statusCommand;
+        on-action = autoRotate.statusCommand;
+      }
+    else
+      {
+        mode = "watch";
+        restart-policy = "on-exit";
+        command = autoRotate.watchCommand;
+      };
   bar = config.fydetabShell.wayle.bar;
   tabletModeStateDir = "$XDG_RUNTIME_DIR/tablet-mode";
 in
@@ -74,10 +88,19 @@ in
     statusCommand = lib.mkOption {
       type = lib.types.str;
       description = ''
-        Shell command for the wayle auto-rotate bar module that reports the
+        One-shot command for the wayle auto-rotate bar module that reports the
         current state as JSON, e.g. '{"state":"On"}' when auto-rotation is on.
       '';
       default = ''systemctl --user is-active rot8 >/dev/null 2>&1 && printf '{"state":"On"}' || printf '{"state":"Off"}' '';
+    };
+    watchCommand = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = ''
+        Long-running command to use instead of polling statusCommand. Print
+        one JSON line with the initial state, then one on each change, e.g.
+        '{"state":"On"}' or '{"state":"Off"}'. Wayle restarts it on exit.
+      '';
     };
     toggleCommand = lib.mkOption {
       type = lib.types.str;
@@ -276,18 +299,17 @@ in
           };
 
           custom = [
-            {
-              id = "auto-rotate";
-              mode = "poll";
-              interval-ms = 5000;
-              command = autoRotate.statusCommand;
-              left-click = autoRotate.toggleCommand;
-              on-action = autoRotate.statusCommand;
-              format = "{{ state }}";
-              icon-name = "object-rotate-right-symbolic";
-              icon-color = "fg-default";
-              label-color = "fg-default";
-            }
+            (
+              autoRotateStatus
+              // {
+                id = "auto-rotate";
+                left-click = autoRotate.toggleCommand;
+                format = "{{ state }}";
+                icon-name = "object-rotate-right-symbolic";
+                icon-color = "fg-default";
+                label-color = "fg-default";
+              }
+            )
             {
               id = "storage";
               mode = "poll";
