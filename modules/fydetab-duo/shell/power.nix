@@ -92,17 +92,19 @@ in
     # that requires an ACPI platform-profile interface, which this SoC
     # does not expose. The CPU/GPU GOVERNORS do support it though,
     # so fydetab-perf switches them directly:
-    #   fydetab-perf on    -> performance governor on all CPUs + GPU
-    #   fydetab-perf off   -> back to schedutil / simple_ondemand
-    #   fydetab-perf status-> "on" or "off"
+    #   fydetab-perf on        -> performance governor on all CPUs + GPU
+    #   fydetab-perf off       -> back to schedutil / simple_ondemand
+    #   fydetab-perf powersave -> powersave governor on all CPUs + GPU
+    #   fydetab-perf status    -> "on" or "off"
     # A reboot will restore the default governors.
     # Passwordless via sudo (NOPASSWD rule below) is used so the wayle
     # bar toggle can switch it without any user interaction.
 
     # PPD-to-cpufreq bridge: power-profiles-daemon's placeholder driver
     # doesn't actually change CPU governors, so wayle-rs battery switches
-    # do nothing. This system service polls PPD's ActiveProfile and applies
-    # the corresponding cpufreq governor to all CPU policies.
+    # do nothing. This system service watches PPD's D-Bus PropertiesChanged
+    # signals and applies the corresponding cpufreq governor to all CPU
+    # policies when ActiveProfile changes.
     systemd.services.fydetab-ppd-bridge = {
       description = "Bridge for power-profiles-daemon profiles to cpufreq governors";
       after = [ "power-profiles-daemon.service" ];
@@ -111,43 +113,95 @@ in
         Type = "simple";
         ExecStart = pkgs.writeShellScript "fydetab-ppd-bridge" ''
           set -euo pipefail
+
+          GDBUS="${lib.getExe' pkgs.glib "gdbus"}"
           LAST=""
-          while true; do
-            PROFILE=$(${lib.getExe' pkgs.power-profiles-daemon "powerprofilesctl"} get 2>/dev/null || echo "balanced")
-            if [ "$PROFILE" != "$LAST" ]; then
-              case "$PROFILE" in
-                power-saver)
-                  for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
-                    echo powersave >"$g" 2>/dev/null || true
-                  done
-                  for g in /sys/class/devfreq/*gpu*/governor; do
-                    echo powersave >"$g" 2>/dev/null || true
-                  done
-                  echo "ppd-bridge: power-saver (powersave governor)"
-                  ;;
-                balanced)
-                  for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
-                    echo schedutil >"$g" 2>/dev/null || true
-                  done
-                  for g in /sys/class/devfreq/*gpu*/governor; do
-                    echo simple_ondemand >"$g" 2>/dev/null || true
-                  done
-                  echo "ppd-bridge: balanced (schedutil governor)"
-                  ;;
-                performance)
-                  for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
-                    echo performance >"$g" 2>/dev/null || true
-                  done
-                  for g in /sys/class/devfreq/*gpu*/governor; do
-                    echo performance >"$g" 2>/dev/null || true
-                  done
-                  echo "ppd-bridge: performance (performance governor)"
-                  ;;
-              esac
-              LAST="$PROFILE"
+
+          apply_profile() {
+            local PROFILE="$1"
+            if [ "$PROFILE" = "$LAST" ]; then
+              return 0
             fi
-            sleep 2
+            case "$PROFILE" in
+              power-saver)
+                for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+                  echo powersave >"$g" 2>/dev/null || true
+                done
+                for g in /sys/class/devfreq/*gpu*/governor; do
+                  echo powersave >"$g" 2>/dev/null || true
+                done
+                echo "ppd-bridge: power-saver (powersave governor)"
+                ;;
+              balanced)
+                for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+                  echo schedutil >"$g" 2>/dev/null || true
+                done
+                for g in /sys/class/devfreq/*gpu*/governor; do
+                  echo simple_ondemand >"$g" 2>/dev/null || true
+                done
+                echo "ppd-bridge: balanced (schedutil governor)"
+                ;;
+              performance)
+                for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+                  echo performance >"$g" 2>/dev/null || true
+                done
+                for g in /sys/class/devfreq/*gpu*/governor; do
+                  echo performance >"$g" 2>/dev/null || true
+                done
+                echo "ppd-bridge: performance (performance governor)"
+                ;;
+              *)
+                return 0
+                ;;
+            esac
+            LAST="$PROFILE"
+          }
+
+          get_profile() {
+            local raw=""
+            raw=$("$GDBUS" call --system \
+              --dest net.hadess.PowerProfiles \
+              --object-path /net/hadess/PowerProfiles \
+              --method org.freedesktop.DBus.Properties.Get \
+              net.hadess.PowerProfiles ActiveProfile 2>/dev/null) || return 1
+            [[ "$raw" == *"'"* ]] || return 1
+            raw="''${raw#*\'}"
+            raw="''${raw%%\'*}"
+            [ -n "$raw" ] || return 1
+            printf '%s\n' "$raw"
+          }
+
+          # Subscribe before reading the current profile so a change during
+          # startup is not missed. A blocking D-Bus monitor uses no CPU while
+          # idle, unlike the old two-second powerprofilesctl polling loop.
+          exec 3< <("$GDBUS" monitor --system \
+            --dest net.hadess.PowerProfiles \
+            --object-path /net/hadess/PowerProfiles 2>/dev/null)
+          IFS= read -r _ <&3 || true
+
+          attempts=0
+          until PROFILE=$(get_profile); do
+            attempts=$((attempts + 1))
+            if [ "$attempts" -ge 40 ]; then
+              echo "ppd-bridge: failed to read ActiveProfile" >&2
+              exit 1
+            fi
+            sleep 0.5
           done
+          apply_profile "$PROFILE"
+
+          while IFS= read -r line <&3; do
+            case "$line" in
+              *PropertiesChanged*)
+                if PROFILE=$(get_profile); then
+                  apply_profile "$PROFILE"
+                fi
+                ;;
+            esac
+          done
+
+          # If the monitor exits, fail so systemd restarts the bridge.
+          exit 1
         '';
         Restart = "on-failure";
         RestartSec = 5;
@@ -193,6 +247,12 @@ in
           set_value simple_ondemand /sys/class/devfreq/*gpu*/governor
           echo "performance mode OFF"
           ;;
+        powersave)
+          require_root powersave
+          set_value powersave /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+          set_value powersave /sys/class/devfreq/*gpu*/governor
+          echo "power-save mode ON"
+          ;;
         status)
           if [ "$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)" = performance ]; then
             echo on
@@ -201,7 +261,7 @@ in
           fi
           ;;
         *)
-          echo "usage: fydetab-perf {on|off|status}" >&2
+          echo "usage: fydetab-perf {on|off|powersave|status}" >&2
           exit 2
           ;;
         esac
@@ -239,6 +299,7 @@ in
         ExecStart = pkgs.writeShellScript "fydetab-auto-profile" ''
           PERF="/run/current-system/sw/bin/fydetab-perf"
           PPD="${pkgs.power-profiles-daemon}/bin/powerprofilesctl"
+          GDBUS="${lib.getExe' pkgs.glib "gdbus"}"
           SUDO="/run/wrappers/bin/sudo"
           STATE_FILE="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/auto-profile-state"
           HIGH=${toString autoCfg.highThreshold}
@@ -248,14 +309,24 @@ in
           BAT_CAPACITY="/sys/class/power_supply/sbs-5-000b/capacity"
           BAT_STATUS="/sys/class/power_supply/sbs-5-000b/status"
 
+          read_sysfs() {
+            local value=""
+            IFS= read -r value < "$1" 2>/dev/null || true
+            printf '%s\n' "$value"
+          }
+
           get_battery_pct() {
-            cat "$BAT_CAPACITY" 2>/dev/null
+            read_sysfs "$BAT_CAPACITY"
           }
 
           is_on_ac() {
             local s
-            s=$(cat "$BAT_STATUS" 2>/dev/null)
+            s=$(read_sysfs "$BAT_STATUS")
             [ "$s" = "Charging" ] || [ "$s" = "Full" ]
+          }
+
+          cpu_governor() {
+            read_sysfs /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
           }
 
           target_profile() {
@@ -273,18 +344,49 @@ in
             fi
           }
 
-          # What is actually active right now, per the real system state.
+          ppd_active_profile() {
+            local raw
+            raw=$("$GDBUS" call --system \
+              --dest net.hadess.PowerProfiles \
+              --object-path /net/hadess/PowerProfiles \
+              --method org.freedesktop.DBus.Properties.Get \
+              net.hadess.PowerProfiles ActiveProfile 2>/dev/null) || return 1
+            [[ "$raw" == *"'"* ]] || return 1
+            raw="''${raw#*\'}"
+            raw="''${raw%%\'*}"
+            [ -n "$raw" ] || return 1
+            printf '%s\n' "$raw"
+          }
+
+          # Compare both the governor and PPD profile so a previous
+          # power-saver profile (powersave governor) is not mistaken for
+          # balanced (schedutil), and a stale PPD profile gets corrected.
           actual_profile() {
+            local gov
             case "$1" in
               power-saver)
-                "$SUDO" -n "$PPD" get 2>/dev/null | grep -qx power-saver \
-                  && echo power-saver || echo other
+                gov=$(cpu_governor)
+                if [ "$gov" = "powersave" ] &&
+                  [ "$(ppd_active_profile 2>/dev/null)" = "power-saver" ]; then
+                  echo power-saver
+                else
+                  echo other
+                fi
                 ;;
-              *)
-                if [ "$("$PERF" status 2>/dev/null)" = on ]; then
+              balanced)
+                gov=$(cpu_governor)
+                if [ "$gov" = "schedutil" ] &&
+                  [ "$(ppd_active_profile 2>/dev/null)" = "balanced" ]; then
+                  echo balanced
+                else
+                  echo other
+                fi
+                ;;
+              performance)
+                if [ "$(cpu_governor)" = "performance" ]; then
                   echo performance
                 else
-                  echo balanced
+                  echo other
                 fi
                 ;;
             esac
@@ -298,10 +400,23 @@ in
 
             mkdir -p "$(dirname "$STATE_FILE")"
             case "$target" in
-              performance) "$SUDO" -n "$PERF" on ;;
-              balanced)    "$SUDO" -n "$PERF" off ;;
-              power-saver) "$SUDO" -n "$PPD" power-saver ;;
-            esac && echo "$target" > "$STATE_FILE"
+              performance)
+                "$SUDO" -n "$PERF" on || return
+                ;;
+              balanced)
+                if [ "$(ppd_active_profile 2>/dev/null)" != "balanced" ]; then
+                  "$SUDO" -n "$PPD" set balanced || true
+                fi
+                "$SUDO" -n "$PERF" off || return
+                ;;
+              power-saver)
+                if [ "$(ppd_active_profile 2>/dev/null)" != "power-saver" ]; then
+                  "$SUDO" -n "$PPD" set power-saver || true
+                fi
+                "$SUDO" -n "$PERF" powersave || return
+                ;;
+            esac
+            echo "$target" > "$STATE_FILE"
           }
 
           while true; do
